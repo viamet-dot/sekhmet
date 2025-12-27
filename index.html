@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Onda Sinusoidal Multicolor • Audio Reactiva</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #05060a; overflow: hidden; }
+    canvas { display:block; width:100vw; height:100vh; }
+    .ui {
+      position: fixed; left: 12px; bottom: 12px;
+      display:flex; gap:10px; flex-wrap:wrap; align-items:center;
+      padding: 10px 12px; border-radius: 14px;
+      background: rgba(10,12,18,.55); backdrop-filter: blur(10px);
+      border: 1px solid rgba(255,255,255,.10);
+      color: rgba(255,255,255,.9); font: 14px/1.2 system-ui, -apple-system, Segoe UI, Roboto, Arial;
+      user-select: none;
+    }
+    button {
+      appearance:none; border: 1px solid rgba(255,255,255,.14);
+      background: rgba(255,255,255,.06); color: white;
+      padding: 10px 12px; border-radius: 12px; cursor:pointer;
+    }
+    button:hover { background: rgba(255,255,255,.10); }
+    input[type="range"] { width: 160px; }
+    .badge { opacity:.8; font-size:12px; }
+    .hint { opacity:.7; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div class="ui">
+    <button id="micBtn">🎤 Usar micrófono</button>
+    <button id="demoBtn">🔊 Demo interna</button>
+
+    <label class="badge">Sensibilidad
+      <input id="gain" type="range" min="0.5" max="6" step="0.01" value="2.2">
+    </label>
+
+    <label class="badge">Velocidad
+      <input id="speed" type="range" min="0.2" max="2.5" step="0.01" value="1.0">
+    </label>
+
+    <label class="badge">Grosor
+      <input id="thick" type="range" min="1" max="8" step="0.1" value="2.4">
+    </label>
+
+    <span class="hint">Tip: clic en cualquier lado para reanudar audio (políticas del navegador).</span>
+  </div>
+
+  <script>
+    // --- Canvas setup (HiDPI + responsive) ---
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d', { alpha: true });
+    let W=0, H=0, DPR=1;
+
+    function resize() {
+      DPR = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+      W = Math.floor(innerWidth);
+      H = Math.floor(innerHeight);
+      canvas.width = Math.floor(W * DPR);
+      canvas.height = Math.floor(H * DPR);
+      canvas.style.width = W + 'px';
+      canvas.style.height = H + 'px';
+      ctx.setTransform(DPR,0,0,DPR,0,0);
+    }
+    window.addEventListener('resize', resize, { passive:true });
+    resize();
+
+    // --- Audio setup ---
+    let audioCtx = null;
+    let analyser = null;
+    let sourceNode = null;
+    let data = null;
+
+    const micBtn  = document.getElementById('micBtn');
+    const demoBtn = document.getElementById('demoBtn');
+    const gainEl  = document.getElementById('gain');
+    const speedEl = document.getElementById('speed');
+    const thickEl = document.getElementById('thick');
+
+    async function ensureAudio() {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state !== 'running') await audioCtx.resume();
+
+      if (!analyser) {
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2048;              // detalle
+        analyser.smoothingTimeConstant = 0.85; // “vida” suave
+        data = new Uint8Array(analyser.frequencyBinCount);
+      }
+    }
+
+    function disconnectSource() {
+      try { if (sourceNode) sourceNode.disconnect(); } catch {}
+      sourceNode = null;
+    }
+
+    // Micrófono
+    micBtn.addEventListener('click', async () => {
+      await ensureAudio();
+      disconnectSource();
+
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      });
+      sourceNode = audioCtx.createMediaStreamSource(stream);
+      sourceNode.connect(analyser);
+      micBtn.textContent = '🎤 Micrófono activo';
+    });
+
+    // Demo interna (osciladores + beat)
+    demoBtn.addEventListener('click', async () => {
+      await ensureAudio();
+      disconnectSource();
+
+      const osc1 = audioCtx.createOscillator();
+      const osc2 = audioCtx.createOscillator();
+      const lfo  = audioCtx.createOscillator();
+      const amp  = audioCtx.createGain();
+      const mix  = audioCtx.createGain();
+
+      osc1.type = 'sine';  osc1.frequency.value = 110;
+      osc2.type = 'triangle'; osc2.frequency.value = 220;
+      lfo.type  = 'sine';  lfo.frequency.value = 2.2;
+
+      amp.gain.value = 0.0001;
+      lfo.connect(amp.gain);
+
+      osc1.connect(mix);
+      osc2.connect(mix);
+      mix.connect(amp);
+      amp.connect(analyser);
+
+      // (Opcional) escuchar: conecta a destination con volumen muy bajo
+      const listen = audioCtx.createGain(); listen.gain.value = 0.03;
+      amp.connect(listen); listen.connect(audioCtx.destination);
+
+      osc1.start(); osc2.start(); lfo.start();
+      sourceNode = { disconnect: () => { try{ osc1.stop(); osc2.stop(); lfo.stop(); }catch{} } };
+
+      demoBtn.textContent = '🔊 Demo activa';
+    });
+
+    // Reanudar audio con click general (iOS/Chrome policies)
+    window.addEventListener('pointerdown', async () => { if (audioCtx && audioCtx.state !== 'running') await audioCtx.resume(); }, { passive:true });
+
+    // --- Visual: multicolor audio-reactive sine wave ---
+    let t = 0;
+    function loop() {
+      requestAnimationFrame(loop);
+
+      // Fondo con fade (estela)
+      ctx.fillStyle = 'rgba(5,6,10,0.16)';
+      ctx.fillRect(0,0,W,H);
+
+      // Si no hay audio aún, simula energía suave
+      let rms = 0.12;
+      let spectrumBite = 0.2;
+
+      if (analyser && data) {
+        analyser.getByteFrequencyData(data);
+
+        // RMS aproximado + “mordida” de medios/agudos
+        let sum = 0;
+        let sumHi = 0;
+        const n = data.length;
+
+        for (let i=0; i<n; i++) {
+          const v = data[i] / 255;
+          sum += v*v;
+          if (i > n*0.45) sumHi += v;
+        }
+        rms = Math.sqrt(sum / n);
+        spectrumBite = (sumHi / (n*0.55)) || 0;
+      }
+
+      const sens  = parseFloat(gainEl.value);
+      const spd   = parseFloat(speedEl.value);
+      const thick = parseFloat(thickEl.value);
+
+      // Parámetros “vivos”
+      const energy = Math.min(1.0, (rms * sens) * 1.15);
+      const bite   = Math.min(1.0, spectrumBite * sens * 0.8);
+
+      t += 0.016 * spd * (0.7 + energy*1.4);
+
+      const cx = W * 0.5;
+      const cy = H * 0.5;
+      const baseAmp = Math.min(H*0.28, 40 + energy * H*0.34);
+      const waves   = 3 + Math.floor(bite * 7);
+
+      // Glow
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // Dibuja varias capas (multicolor)
+      for (let layer = 0; layer < 4; layer++) {
+        const phase = t * (0.9 + layer*0.08);
+        const amp   = baseAmp * (1 - layer*0.14);
+        const freq  = 1.7 + layer*0.25 + bite*1.2;
+
+        // Gradiente arcoíris a lo largo de la pantalla
+        const grad = ctx.createLinearGradient(0, cy, W, cy);
+        // Usar HSL para multicolor suave
+        for (let k=0; k<=8; k++) {
+          const p = k/8;
+          const hue = ( (t*50) + layer*35 + p*360 ) % 360;
+          grad.addColorStop(p, `hsla(${hue}, 95%, ${55 + layer*4}%, ${0.75 - layer*0.12})`);
+        }
+
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = thick + (energy*5) * (1 - layer*0.18);
+
+        ctx.beginPath();
+        const steps = Math.max(300, Math.floor(W * 1.2));
+        for (let i=0; i<=steps; i++) {
+          const x = (i/steps) * W;
+
+          // Normalizado [-1,1]
+          const u = (x - cx) / cx;
+
+          // “Seno vivo” con modulación (suma de armónicos) y audio
+          let y = 0;
+          for (let w=1; w<=waves; w++) {
+            const a = 1 / (w*w*0.85);
+            y += a * Math.sin((u * Math.PI * freq * w) + phase + w*0.35 + bite*1.3);
+          }
+          y = y / 1.4;
+
+          // Curvatura + respiración
+          const breathe = 1 + 0.25*Math.sin(t*0.9 + layer);
+          const yy = cy + y * amp * breathe;
+
+          if (i === 0) ctx.moveTo(x, yy);
+          else ctx.lineTo(x, yy);
+        }
+        ctx.stroke();
+      }
+
+      // Partículas sutiles (sparkle) dependiendo de energía
+      const sparks = Math.floor(10 + energy*55);
+      ctx.fillStyle = `rgba(255,255,255,${0.03 + energy*0.06})`;
+      for (let s=0; s<sparks; s++) {
+        const x = Math.random() * W;
+        const y = cy + (Math.random()-0.5) * (baseAmp*2.2);
+        const r = Math.random() * (0.8 + energy*1.6);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI*2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+    loop();
+  </script>
+</body>
+</html>
