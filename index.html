@@ -125,7 +125,9 @@
       osc2.type = 'triangle'; osc2.frequency.value = 220;
       lfo.type  = 'sine';  lfo.frequency.value = 2.2;
 
-      amp.gain.value = 0.0001;
+      // Tiny initial gain so LFO modulation has a non-zero baseline without being audibly loud.
+      const INITIAL_LFO_GAIN = 0.0001;
+      amp.gain.value = INITIAL_LFO_GAIN;
       lfo.connect(amp.gain);
 
       osc1.connect(mix);
